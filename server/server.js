@@ -111,10 +111,31 @@ app.use((req, res, next) => {
   next();
 });
 
-// MongoDB Connection
+// MongoDB Connection & Default Admin Seeder
+const ensureDefaultAdmin = async () => {
+  try {
+    const existingAdmin = await User.findOne({ role: 'admin' });
+    if (!existingAdmin) {
+      const adminUser = new User({
+        username: 'Admin',
+        email: 'admin@gmail.com',
+        password: 'admin',
+        role: 'admin'
+      });
+      await adminUser.save();
+      console.log('✅ Default admin created (admin@gmail.com)');
+    }
+  } catch (err) {
+    console.error('Default admin seed error:', err.message);
+  }
+};
+
 if (process.env.MONGODB_URI) {
   mongoose.connect(process.env.MONGODB_URI)
-    .then(() => console.log('✅ Connected to MongoDB Atlas'))
+    .then(async () => {
+      console.log('✅ Connected to MongoDB Atlas');
+      await ensureDefaultAdmin();
+    })
     .catch(err => console.error('❌ MongoDB connection error:', err));
 }
 
@@ -170,14 +191,14 @@ app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password, role } = req.body;
     const user = await User.findOne({ email });
-    if (!user) return res.status(400).json({ message: 'Invalid credentials' });
+    if (!user) return res.status(400).json({ message: 'Incorrect email or password.' });
 
     if (role && user.role !== role) {
       return res.status(400).json({ message: 'Please select the correct role for this account.' });
     }
 
     const isMatch = await user.comparePassword(password);
-    if (!isMatch) return res.status(400).json({ message: 'Invalid credentials' });
+    if (!isMatch) return res.status(400).json({ message: 'Incorrect email or password.' });
 
     const token = jwt.sign({ id: user._id, role: user.role }, process.env.JWT_SECRET, { expiresIn: '7d' });
     res.json({ token, user: { id: user._id, username: user.username, email, role: user.role } });

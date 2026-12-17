@@ -230,6 +230,24 @@ const Auth = () => {
               </div>
             </motion.div>
 
+            {error && (
+              <div
+                role="alert"
+                style={{
+                  padding: '0.75rem 1rem',
+                  borderRadius: '10px',
+                  background: 'rgba(239, 68, 68, 0.15)',
+                  border: '1px solid rgba(239, 68, 68, 0.4)',
+                  color: '#fca5a5',
+                  fontSize: '0.875rem',
+                  fontWeight: '600',
+                  textAlign: 'center'
+                }}
+              >
+                {error}
+              </div>
+            )}
+
             <motion.button
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
