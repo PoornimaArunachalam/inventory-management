@@ -1,4 +1,5 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { useAuth } from './AuthContext';
 
 const InventoryContext = createContext();
 const API_URL = import.meta.env.VITE_API_URL?.replace(/\/$/, "");
@@ -11,11 +12,12 @@ if (!API_URL) {
 export const useInventory = () => useContext(InventoryContext);
 
 export const InventoryProvider = ({ children }) => {
+  const { isAuthenticated } = useAuth();
   const [products, setProducts] = useState([]);
   const [sales, setSales] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     try {
       setLoading(true);
       const token = localStorage.getItem('inventory_token');
@@ -24,6 +26,9 @@ export const InventoryProvider = ({ children }) => {
           'Authorization': `Bearer ${token}`
         }
       });
+      if (!res.ok) {
+        throw new Error(`Failed to fetch inventory data (${res.status})`);
+      }
       const data = await res.json();
       setProducts(data.products || []);
       setSales(data.sales || []);
@@ -32,11 +37,17 @@ export const InventoryProvider = ({ children }) => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    if (API_URL) fetchData();
-  }, [API_URL]);
+    if (API_URL && isAuthenticated) {
+      fetchData();
+    } else {
+      setProducts([]);
+      setSales([]);
+      setLoading(false);
+    }
+  }, [isAuthenticated, fetchData]);
 
   const getStatus = (stock) => {
     if (stock > 10) return 'In Stock';

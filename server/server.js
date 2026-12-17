@@ -1,7 +1,9 @@
 require('dotenv').config();
-const dns = require('dns');
-// Set DNS servers to Google's to bypass local ISP resolution issues with MongoDB SRV records
-dns.setServers(['8.8.8.8', '8.8.4.4']);
+if (process.env.USE_GOOGLE_DNS === 'true') {
+  const dns = require('dns');
+  // Optional local workaround for ISP DNS issues with MongoDB SRV records
+  dns.setServers(['8.8.8.8', '8.8.4.4']);
+}
 
 const express = require('express');
 const mongoose = require('mongoose');
@@ -15,9 +17,27 @@ const User = require('./models/User');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+if (!process.env.MONGODB_URI) {
+  console.error('❌ Missing MONGODB_URI environment variable.');
+}
+if (!process.env.JWT_SECRET) {
+  console.error('❌ Missing JWT_SECRET environment variable.');
+}
+
+const allowedOrigins = process.env.FRONTEND_URL
+  ? process.env.FRONTEND_URL.split(',').map(url => url.trim().replace(/\/$/, '')).filter(Boolean)
+  : null;
+
 // Middleware
 app.use(cors({
-  origin: true, // Allow all origins for production; replace with specific URL for better security
+  origin: (origin, callback) => {
+    if (!origin || !allowedOrigins) return callback(null, true);
+    const normalizedOrigin = origin.replace(/\/$/, '');
+    if (allowedOrigins.includes(normalizedOrigin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization'],
   credentials: true
@@ -25,7 +45,11 @@ app.use(cors({
 app.use(express.json());
 // Health check route
 app.get('/', (req, res) => {
-  res.json({ status: 'online', message: 'Inventory Management API is running' });
+  res.json({
+    status: 'online',
+    message: 'Inventory Management API is running',
+    database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected'
+  });
 });
 
 // Log all requests for debugging
@@ -35,9 +59,11 @@ app.use((req, res, next) => {
 });
 
 // MongoDB Connection
-mongoose.connect(process.env.MONGODB_URI)
-  .then(() => console.log('✅ Connected to MongoDB Atlas'))
-  .catch(err => console.error('❌ MongoDB connection error:', err));
+if (process.env.MONGODB_URI) {
+  mongoose.connect(process.env.MONGODB_URI)
+    .then(() => console.log('✅ Connected to MongoDB Atlas'))
+    .catch(err => console.error('❌ MongoDB connection error:', err));
+}
 
 // Auth Middleware
 const authMiddleware = (req, res, next) => {
