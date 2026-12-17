@@ -9,6 +9,9 @@ const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
+const { S3Client, PutObjectCommand } = require('@aws-sdk/client-s3');
+const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
+const { SNSClient, PublishCommand } = require('@aws-sdk/client-sns');
 
 const Product = require('./models/Product');
 const Sale = require('./models/Sale');
@@ -16,6 +19,56 @@ const User = require('./models/User');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+
+const s3Client = (process.env.AWS_REGION && process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY)
+  ? new S3Client({
+      region: process.env.AWS_REGION,
+      credentials: {
+        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      },
+    })
+  : null;
+
+const snsClient = (process.env.AWS_REGION && process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY)
+  ? new SNSClient({
+      region: process.env.AWS_REGION,
+      credentials: {
+        accessKeyId: process.env.AWS_ACCESS_KEY_ID,
+        secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+      },
+    })
+  : null;
+
+const LOW_STOCK_THRESHOLD = Number(process.env.LOW_STOCK_THRESHOLD || 10);
+
+const sendLowStockAlert = async (product) => {
+  if (!snsClient || !process.env.AWS_SNS_TOPIC_ARN) return;
+  if (product.stock > LOW_STOCK_THRESHOLD) return;
+
+  const isOut = product.stock <= 0;
+  const subject = isOut
+    ? `OUT OF STOCK Alert: ${product.name}`
+    : `Low Stock Alert: ${product.name}`;
+  const message = [
+    `Inventory Alert (${isOut ? 'Out of Stock' : 'Low Stock'})`,
+    `Product: ${product.name}`,
+    `Category: ${product.category}`,
+    `Remaining Stock: ${product.stock}`,
+    `Price: ₹${product.price}`,
+    `Time: ${new Date().toISOString()}`
+  ].join('\n');
+
+  try {
+    await snsClient.send(new PublishCommand({
+      TopicArn: process.env.AWS_SNS_TOPIC_ARN,
+      Subject: subject.slice(0, 100),
+      Message: message,
+    }));
+  } catch (err) {
+    console.error('SNS low-stock alert failed:', err.message);
+  }
+};
 
 if (!process.env.MONGODB_URI) {
   console.error('❌ Missing MONGODB_URI environment variable.');
@@ -171,6 +224,7 @@ app.post('/api/products', authMiddleware, adminMiddleware, async (req, res) => {
   try {
     const product = new Product(req.body);
     await product.save();
+    await sendLowStockAlert(product);
     res.status(201).json(product);
   } catch (err) {
     res.status(400).json({ message: err.message });
@@ -186,6 +240,7 @@ app.put('/api/products/:id', authMiddleware, adminMiddleware, async (req, res) =
       { new: true }
     );
     if (!product) return res.status(404).json({ message: 'Product not found' });
+    await sendLowStockAlert(product);
     res.json(product);
   } catch (err) {
     res.status(400).json({ message: err.message });
@@ -197,6 +252,52 @@ app.delete('/api/products/:id', authMiddleware, adminMiddleware, async (req, res
     const product = await Product.findOneAndDelete({ id: Number(req.params.id) });
     if (!product) return res.status(404).json({ message: 'Product not found' });
     res.json({ message: 'Product deleted' });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+// ── S3 Image Upload ───────────────────────────────────────────────────────────
+
+app.post('/api/upload-url', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!s3Client || !process.env.AWS_S3_BUCKET) {
+      return res.status(500).json({ message: 'AWS S3 is not configured on the server' });
+    }
+    const { fileName, fileType } = req.body;
+    if (!fileName || !fileType || !fileType.startsWith('image/')) {
+      return res.status(400).json({ message: 'Please provide a valid image fileName and fileType' });
+    }
+
+    const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const key = `products/${Date.now()}-${safeName}`;
+
+    const command = new PutObjectCommand({
+      Bucket: process.env.AWS_S3_BUCKET,
+      Key: key,
+      ContentType: fileType,
+    });
+
+    const uploadUrl = await getSignedUrl(s3Client, command, { expiresIn: 60 });
+    const imageUrl = `https://${process.env.AWS_S3_BUCKET}.s3.${process.env.AWS_REGION}.amazonaws.com/${key}`;
+
+    res.json({ uploadUrl, imageUrl });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.post('/api/alerts/test', authMiddleware, adminMiddleware, async (req, res) => {
+  try {
+    if (!snsClient || !process.env.AWS_SNS_TOPIC_ARN) {
+      return res.status(500).json({ message: 'AWS SNS is not configured on the server' });
+    }
+    await snsClient.send(new PublishCommand({
+      TopicArn: process.env.AWS_SNS_TOPIC_ARN,
+      Subject: 'Inventory System: Test SNS Alert',
+      Message: `Your AWS SNS low-stock alert integration is working!\nTime: ${new Date().toISOString()}`,
+    }));
+    res.json({ message: 'Test alert sent via AWS SNS' });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }

@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { useInventory } from '../context/InventoryContext';
-import { Plus, Edit2, Trash2, Search, Filter, ShoppingCart, X } from 'lucide-react';
+import { Plus, Edit2, Trash2, Search, Filter, ShoppingCart, X, Upload } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+
+const API_URL = import.meta.env.VITE_API_URL?.replace(/\/$/, "");
 
 const PRODUCT_CATEGORIES = [
   "Mobile and Accessories",
@@ -25,6 +27,8 @@ const Inventory = () => {
   const [editingProduct, setEditingProduct] = useState(null);
   const [isSellModalOpen, setIsSellModalOpen] = useState(false);
   const [sellingProduct, setSellingProduct] = useState(null);
+  const [imageUrl, setImageUrl] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
   const { recordSale, products, deleteProduct, addProduct, updateProduct, loading } = useInventory();
 
   if (loading) {
@@ -43,7 +47,47 @@ const Inventory = () => {
 
   const handleEdit = (product) => {
     setEditingProduct(product);
+    setImageUrl(product.imageUrl || '');
     setIsModalOpen(true);
+  };
+
+  const handleImageUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!API_URL) {
+      alert('Backend API URL (VITE_API_URL) is not configured.');
+      return;
+    }
+
+    try {
+      setUploadingImage(true);
+      const token = localStorage.getItem('inventory_token');
+      const res = await fetch(`${API_URL}/upload-url`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
+        body: JSON.stringify({ fileName: file.name, fileType: file.type }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Failed to get upload URL');
+
+      const uploadRes = await fetch(data.uploadUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': file.type },
+        body: file,
+      });
+
+      if (!uploadRes.ok) throw new Error('Failed to upload image to S3');
+      setImageUrl(data.imageUrl);
+    } catch (err) {
+      console.error('S3 upload error:', err);
+      alert(err.message || 'Image upload failed');
+    } finally {
+      setUploadingImage(false);
+    }
   };
 
   const handleDelete = (id) => {
@@ -104,7 +148,7 @@ const Inventory = () => {
         </div>
 
         <button
-          onClick={() => { setEditingProduct(null); setIsModalOpen(true); }}
+          onClick={() => { setEditingProduct(null); setImageUrl(''); setIsModalOpen(true); }}
           className="btn-primary"
           style={{
             display: 'flex',
@@ -183,7 +227,16 @@ const Inventory = () => {
                   style={{ borderBottom: '1px solid rgba(0,0,0,0.05)' }}
                 >
                   <td style={{ padding: '1.25rem 1rem' }}>
-                    <span style={{ fontWeight: '600', color: 'var(--text-primary)' }}>{product.name}</span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                      {product.imageUrl && (
+                        <img
+                          src={product.imageUrl}
+                          alt={product.name}
+                          style={{ width: '36px', height: '36px', borderRadius: '8px', objectFit: 'cover', border: '1px solid var(--glass-border)' }}
+                        />
+                      )}
+                      <span style={{ fontWeight: '600', color: 'var(--text-primary)' }}>{product.name}</span>
+                    </div>
                   </td>
                   <td style={{ padding: '1.25rem 1rem', maxWidth: '200px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
                     {product.description || 'No description provided'}
@@ -259,7 +312,7 @@ const Inventory = () => {
               const data = {
                 name: formData.get('name'),
                 description: formData.get('description'),
-                imageUrl: formData.get('imageUrl'),
+                imageUrl: imageUrl || formData.get('imageUrl') || '',
                 category: formData.get('category'),
                 stock: parseInt(formData.get('stock')),
                 price: parseFloat(formData.get('price')),
@@ -272,6 +325,20 @@ const Inventory = () => {
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <label style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>Product Name</label>
                   <input name="name" defaultValue={editingProduct?.name} required className="glass" style={{ padding: '0.75rem', color: 'var(--text-primary)', background: 'rgba(0,0,0,0.03)' }} />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <label style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>Product Image (AWS S3)</label>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <label className="glass" style={{ padding: '0.6rem 1rem', borderRadius: '10px', cursor: uploadingImage ? 'wait' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '0.85rem', color: 'var(--text-primary)' }}>
+                      <Upload size={16} />
+                      {uploadingImage ? 'Uploading...' : 'Choose Image'}
+                      <input type="file" accept="image/*" onChange={handleImageUpload} disabled={uploadingImage} style={{ display: 'none' }} />
+                    </label>
+                    {imageUrl && (
+                      <img src={imageUrl} alt="Preview" style={{ width: '42px', height: '42px', borderRadius: '8px', objectFit: 'cover', border: '1px solid var(--glass-border)' }} />
+                    )}
+                  </div>
+                  <input type="hidden" name="imageUrl" value={imageUrl} />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <label style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>Description</label>
@@ -297,7 +364,9 @@ const Inventory = () => {
                 </div>
                 <div style={{ display: 'flex', gap: '1rem', marginTop: '1rem' }}>
                   <button type="button" onClick={() => setIsModalOpen(false)} style={{ flex: 1, padding: '0.75rem', borderRadius: '12px', cursor: 'pointer', background: 'none', border: '1px solid var(--glass-border)', color: 'var(--text-secondary)' }}>Cancel</button>
-                  <button type="submit" className="btn-primary" style={{ flex: 1 }}>Save Product</button>
+                  <button type="submit" disabled={uploadingImage} className="btn-primary" style={{ flex: 1, opacity: uploadingImage ? 0.6 : 1 }}>
+                    {uploadingImage ? 'Uploading...' : 'Save Product'}
+                  </button>
                 </div>
               </div>
             </form>
